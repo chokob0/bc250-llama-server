@@ -1,22 +1,21 @@
-From 79ae867aef08bb13c733683e0c83e9f4cb66803e Mon Sep 17 00:00:00 2001
+From d5d548b3e7d4a44755cc88b0fc1257550d197e0c Mon Sep 17 00:00:00 2001
 From: chokob0 <services@jworks.es>
 Date: Tue, 17 Nov 2026 00:01:00 +0100
-Subject: [PATCH 4/4] vulkan: runtime knobs to A/B mat-vec rows and FA K/V
+Subject: [PATCH 4/5] vulkan: runtime knobs to A/B mat-vec rows and FA K/V
  staging
 
 GGML_VK_RM_STDQ=<1..8>, GGML_VK_RM_KQ=<1..16>, GGML_VK_RM_IQ=<1..16> and
 GGML_VK_FA_SHMEM_STAGING=<0|1>, read once at pipeline creation. Forced staging
 is still dropped by the upstream fit check (#32244).
-
 ---
  ggml/src/ggml-vulkan/ggml-vulkan.cpp | 36 ++++++++++++++++++++++++++++
  1 file changed, 36 insertions(+)
 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 4a6ca10aa..778dd6b48 100644
+index 4229e6240..cb1021f7d 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -1206,6 +1206,22 @@ void ggml_vk_wait_events(vk_context& ctx, std::vector<vk::Event>&& events) {
+@@ -1264,6 +1264,22 @@ void ggml_vk_wait_events(vk_context& ctx, std::vector<vk::Event>&& events) {
      );
  }
  
@@ -36,10 +35,10 @@ index 4a6ca10aa..778dd6b48 100644
 +    return (int) v;
 +}
 +
- static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device, uint32_t hsk, uint32_t hsv, uint32_t n_rows, uint32_t n_kv, ggml_type k_type, ggml_type v_type, bool f32acc) {
+ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device, uint32_t hsk, uint32_t hsv, uint32_t n_rows, uint32_t n_kv, ggml_type k_type, ggml_type v_type, bool f32acc, bool kv_rows) {
  
      vk_fa_tuning_params result{};
-@@ -1264,6 +1280,12 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device,
+@@ -1324,6 +1340,12 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device,
      const bool amd_rdna = device->vendor_id == VK_VENDOR_ID_AMD && device->architecture != AMD_GCN;
      result.shmem_staging = ((device->vendor_id == VK_VENDOR_ID_NVIDIA && hsk < 256 && hsv < 256) || amd_rdna) ? 1 : 0;
  
@@ -52,7 +51,7 @@ index 4a6ca10aa..778dd6b48 100644
      if (!reduce_block_rows && result.block_rows > 1 && !ggml_vk_flash_attn_scalar_shmem_support(device, result, hsk, hsv, f32acc, k_type, v_type)) {
          result.block_rows /= 2;
      }
-@@ -3241,6 +3263,20 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -3510,6 +3532,20 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
      if (device->vendor_id == VK_VENDOR_ID_AMD && device->architecture == AMD_RDNA1) {
          rm_kq = 4;
      }

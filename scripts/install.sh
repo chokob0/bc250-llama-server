@@ -9,8 +9,8 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-# llama.cpp commit the patches in patches/ were rebased and tested on.
-LLAMA_COMMIT="${LLAMA_COMMIT:-e8fbcad855c5d8c315aa1dde231836ae472f5779}"
+# llama.cpp commit the patches in patches/ were rebased and tested on (tag b12966).
+LLAMA_COMMIT="${LLAMA_COMMIT:-9a811bab3c4242226acfcdff4b75e64d590a1e0f}"
 LLAMA_DIR="${LLAMA_DIR:-/opt/llama.cpp}"
 BUILD_ONLY=0
 [ "${1:-}" = "--build" ] && BUILD_ONLY=1

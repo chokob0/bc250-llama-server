@@ -1,7 +1,7 @@
-From 77fbdae987874382a995445c2c08ad96d2dd464b Mon Sep 17 00:00:00 2001
+From 0324a84ae7d567033713122e1226ba79dceadfdf Mon Sep 17 00:00:00 2001
 From: chokob0 <services@jworks.es>
 Date: Mon, 16 Nov 2026 22:32:17 +0100
-Subject: [PATCH 1/4] vulkan: use 4 rows per workgroup for K-quant mat-vec on
+Subject: [PATCH 1/5] vulkan: use 4 rows per workgroup for K-quant mat-vec on
  RDNA1
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH 1/4] vulkan: use 4 rows per workgroup for K-quant mat-vec on
  1 file changed, 5 insertions(+)
 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index b5b4264fb..501ca9749 100644
+index 939ddab8d..88f9ddf09 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -3230,6 +3230,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -3499,6 +3499,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
          return is_rdna3_or_4 ? 4u : rows;
      };
      uint32_t rm_iq = 2 * rm_kq;

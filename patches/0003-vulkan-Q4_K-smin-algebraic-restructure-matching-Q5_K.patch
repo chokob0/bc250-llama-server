@@ -1,7 +1,7 @@
-From 98ff2ffe2ed78ae8a06f07f087465bda594d0dd1 Mon Sep 17 00:00:00 2001
+From 3aff90be675d56d7cc8297fcbb8b4c9cc086e425 Mon Sep 17 00:00:00 2001
 From: Kato <georgiopapairo@gmail.com>
 Date: Fri, 17 Apr 2026 08:31:28 -0400
-Subject: [PATCH 3/4] =?UTF-8?q?vulkan:=20Q4=5FK=20smin=20=E2=80=94=20algeb?=
+Subject: [PATCH 3/5] =?UTF-8?q?vulkan:=20Q4=5FK=20smin=20=E2=80=94=20algeb?=
  =?UTF-8?q?raic=20restructure=20matching=20Q5=5FK?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

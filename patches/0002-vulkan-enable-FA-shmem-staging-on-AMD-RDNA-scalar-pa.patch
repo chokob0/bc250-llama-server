@@ -1,7 +1,7 @@
-From afc97028b86c8375b964319d972382f0e575fa72 Mon Sep 17 00:00:00 2001
+From fcb2f8db6cb3a68c51e6dc65dce08dec4501d3fb Mon Sep 17 00:00:00 2001
 From: Melon_USK <klaus@funfamefortune.com>
 Date: Sun, 6 Sep 2026 18:38:05 +0200
-Subject: [PATCH 2/4] vulkan: enable FA shmem staging on AMD RDNA (scalar path)
+Subject: [PATCH 2/5] vulkan: enable FA shmem staging on AMD RDNA (scalar path)
 
 Staging K/V through shared memory in the scalar flash-attention path was
 gated to NVIDIA in #19625. On AMD RDNA the same staging is a large win,
@@ -24,10 +24,10 @@ Ref: #25207
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 501ca9749..4a6ca10aa 100644
+index 88f9ddf09..4229e6240 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -1256,7 +1256,13 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device,
+@@ -1316,7 +1316,13 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device,
  
      result.d_split = std::min(std::min(result.subgroup_size, 8u), D_lsb / 4);
  

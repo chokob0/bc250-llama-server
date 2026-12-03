@@ -1,7 +1,7 @@
 # bc250-llama-server
 
 llama.cpp `llama-server` tuned for the **AMD BC-250** (Cyan Skillfish, gfx1013, 16 GB unified GDDR6):
-four small Vulkan patches, router presets, a systemd service and the benchmarks behind every setting.
+five small Vulkan patches, router presets, a systemd service and the benchmarks behind every setting.
 
 On one board with **all 40 CU unlocked** and the GPU at 1500 MHz, with Qwen3.6-35B-A3B UD-IQ2_M
 (both columns measured on the same unlocked board):
@@ -44,13 +44,14 @@ The patches add a few more percent and the knobs to measure them:
 
 | Patch | Origin | Effect on the BC-250 |
 |---|---|---|
-| `0001` 4 rows per workgroup for K-quant mat-vec on RDNA1 | TechMakesArt/llama.cpp-bc250, reworked | +1 % tg on IQ2_M (noise); being measured on Q4_K_M with `scripts/kq-ab.sh` |
+| `0001` 4 rows per workgroup for K-quant mat-vec on RDNA1 | TechMakesArt/llama.cpp-bc250, reworked | No gain on IQ2_M with b12966 (`kq=2` 88.70 vs `kq=4` 88.12 tok/s); being measured on Q4_K_M with `scripts/kq-ab.sh` |
 | `0002` K/V shared-memory staging in scalar FA on RDNA | llama.cpp PR #28507 (Melon_USK), unmerged | +0.3 to +1.6 % prefill on Qwen3.6; +12–50 % reported on Gemma 4 |
 | `0003` Q4_K `smin` algebraic restructure | TechMakesArt/llama.cpp-bc250 | Q4_K models only |
 | `0004` runtime knobs `GGML_VK_RM_STDQ/KQ/IQ`, `GGML_VK_FA_SHMEM_STAGING` | this repo | A/B testing without rebuilding |
+| `0005` drop FA K/V staging before halving `block_rows` when it does not fit | this repo | Keeps the FA rows when staging cannot fit (head size 512); no change on Qwen3.6 |
 
-Patches apply on llama.cpp `e8fbcad85` (16 Nov 2026), which already includes the upstream
-fix that drops K/V staging when it does not fit in shared memory (#32244).
+Patches apply on llama.cpp b12966 (`9a811bab3`, 3 Dec 2026). That base already drops K/V
+staging when it does not fit (#32244); `0005` only changes the order, so the rows are kept.
 
 ## Requirements
 

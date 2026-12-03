@@ -10,7 +10,7 @@ Esta guía sustituye Ollama por llama-server (fork llama.cpp-gfx1013) en la BC-2
 
 | Pieza | Ubicación | Sustituye a |
 | --- | --- | --- |
-| llama.cpp-gfx1013 (master b12363 + 4 parches Vulkan) | `/opt/llama.cpp` | El llama.cpp que trae Ollama |
+| llama.cpp-gfx1013 (b12966 + 5 parches Vulkan) | `/opt/llama.cpp` | El llama.cpp que trae Ollama |
 | Modelos GGUF | `/models` | Los blobs de Ollama (que se quedan donde están) |
 | Servicio `llama-server` en modo router, puerto 8080 | `/etc/systemd/system/llama-server.service`, `/etc/llama/` | `ollama.service`, puerto 11434 |
 | Ajustes de Vulkan elegidos en la fase 5 | Variables `GGML_VK_*` en el servicio | — |
@@ -199,19 +199,19 @@ ls ~/llama.cpp-gfx1013          # APLICAR.md  bc250  llama.cpp-gfx1013.bundle  p
 ```bash
 sudo mkdir -p $LL && sudo chown "$USER": $LL
 git clone https://github.com/ggml-org/llama.cpp $LL && cd $LL
-git checkout -b gfx1013 b79696f1f
+git checkout -b gfx1013 9a811bab3
 git -c user.name="Juan" -c user.email="juan@llm-box.local" am ~/llama.cpp-gfx1013/patches/*.patch
 git log --oneline -6
 ```
 
 `git am` necesita un nombre y correo para registrar los commits; los `-c` evitan tener que configurarlo. Deben salir, de más nuevo a más antiguo:
 
-1. `bc250: build script, A/B benchmark sweep, llama-server router presets`
-2. `vulkan: do not stage FA K/V through shmem when it does not fit`
-3. `vulkan: RDNA1 rm_kq=4 for K-quant mat-vec, plus runtime tuning knobs`
-4. `vulkan: Q4_K smin — algebraic restructure matching Q5_K`
-5. `vulkan: enable FA shmem staging on AMD RDNA (scalar path)`
-6. `b79696f1f ggml-cuda: hip: tune GCN MMQ configs (#30021)`
+1. `vulkan: drop FA K/V staging before halving block_rows when it does not fit`
+2. `vulkan: runtime knobs to A/B mat-vec rows and FA K/V staging`
+3. `vulkan: Q4_K smin — algebraic restructure matching Q5_K`
+4. `vulkan: enable FA shmem staging on AMD RDNA (scalar path)`
+5. `vulkan: use 4 rows per workgroup for K-quant mat-vec on RDNA1`
+6. `9a811bab3 hexagon: conv2d_dw 5x5 performance improvement (#32979)` (b12966)
 
 **2.3 Compila:**
 
@@ -697,7 +697,7 @@ Hay cuatro niveles, del más ligero al completo; ninguno necesita reinstalar nad
 | Nivel | Cuándo | Qué hacer |
 | --- | --- | --- |
 | 1. Quitar los ajustes del fork | Salida rara o fallos que no tenías con master | `sudo systemctl edit llama-server` y deja `Environment=GGML_VK_RM_KQ=2` y `Environment=GGML_VK_FA_SHMEM_STAGING=0`; reinicia el servicio. Equivale al comportamiento de master (el cambio de `smin` es algebraicamente equivalente y la corrección del staging solo actúa con el staging activo) |
-| 2. llama.cpp master sin parches | Quieres descartar el fork por completo | `cd $LL && git checkout -b master-puro b79696f1f && cmake --build build -j6 --target llama-server llama-bench` y reinicia el servicio. Perderás el prefill rápido con contexto, no la generación |
+| 2. llama.cpp master sin parches | Quieres descartar el fork por completo | `cd $LL && git checkout -b master-puro 9a811bab3 && cmake --build build -j6 --target llama-server llama-bench` y reinicia el servicio. Perderás el prefill rápido con contexto, no la generación |
 | 3. Volver a Ollama | Algo no funciona y necesitas el servicio ya | Comandos de abajo |
 | 4. Snapshot LVM | Solo si hiciste el de la fase 0.4 y algo del sistema se rompió | `sudo lvconvert --merge /dev/<vg>/root_pre_llamacpp` y reinicia |
 
@@ -727,7 +727,7 @@ Ordenados por fase. Si un síntoma no está aquí, guarda el log y la salida del
 | Fase | Síntoma | Causa probable | Qué hacer |
 | --- | --- | --- | --- |
 | 2 | `git am` falla con «Please tell me who you are» | Falta identidad de git | Usa el comando con `-c user.name=… -c user.email=…` |
-| 2 | `git am` falla con conflictos | No estás en `b79696f1f` | `git am --abort`, `git checkout -B gfx1013 b79696f1f` y repite |
+| 2 | `git am` falla con conflictos | No estás en `9a811bab3` | `git am --abort`, `git checkout -B gfx1013 9a811bab3` y repite |
 | 2 | Falta `glslc` o `vulkan/vulkan.h` al compilar | Dependencias | `sudo dnf install -y glslc vulkan-headers vulkan-loader-devel spirv-headers-devel` |
 | 2 | `--list-devices` no muestra la BC-250 o muestra `llvmpipe` | El usuario no puede abrir la GPU o Mesa no la ve | `ls -l /dev/dri/`, añádete a los grupos `video` y `render`, revisa `vulkaninfo --summary` |
 | 2 | No aparece `mat-vec rows per workgroup` | llama.cpp no identifica la GPU como RDNA1 y los ajustes del fork no actúan | Envíame la salida de `vulkaninfo` (secciones de extensiones y `shaderCoreProperties`) |

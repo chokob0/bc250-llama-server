@@ -22,6 +22,10 @@ ExecStart=/opt/llama.cpp/build/bin/llama-server \
     --metrics
 # API key: LLAMA_API_KEY=... (install.sh creates it)
 EnvironmentFile=-/etc/llama/env
+# The llama user has no writable home: without this Mesa disables its shader cache and
+# recompiles every Vulkan pipeline on each start and model switch.
+CacheDirectory=llama
+Environment=XDG_CACHE_HOME=/var/cache/llama
 Restart=on-failure
 RestartSec=5
 OOMScoreAdjust=-1000
