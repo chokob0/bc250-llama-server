@@ -1,6 +1,6 @@
 # BC-250: guía de implantación y pruebas de llama-server (fork gfx1013)
 
-> Guía personal de implantación (noviembre de 2026). Las IP (192.168.0.x) son las de mi red; cambia `192.168.0.104` por la de tu placa. Los pasos de copiar el tarball del fork se sustituyen ahora por `scripts/install.sh`.
+> Guía personal de implantación (noviembre de 2026, actualizada el 3 de diciembre de 2026 para llama.cpp b12966). Las IP (192.168.0.x) son las de mi red; cambia `192.168.0.104` por la de tu placa. La instalación se hace con `scripts/install.sh` de este repositorio.
 
 ## Antes de empezar
 
@@ -13,39 +13,41 @@ Esta guía sustituye Ollama por llama-server (fork llama.cpp-gfx1013) en la BC-2
 | llama.cpp-gfx1013 (b12966 + 5 parches Vulkan) | `/opt/llama.cpp` | El llama.cpp que trae Ollama |
 | Modelos GGUF | `/models` | Los blobs de Ollama (que se quedan donde están) |
 | Servicio `llama-server` en modo router, puerto 8080 | `/etc/systemd/system/llama-server.service`, `/etc/llama/` | `ollama.service`, puerto 11434 |
-| Ajustes de Vulkan elegidos en la fase 5 | Variables `GGML_VK_*` en el servicio | — |
+| Caché de shaders de Mesa | `/var/cache/llama` (la crea systemd) | — |
+| Ajustes de Vulkan elegidos en la fase 5 (solo si ganan otros valores) | Variables `GGML_VK_*` en el servicio | — |
 
 **Qué necesitas:**
 
 - La BC-250 en el estado que dejamos: Fedora 43, kernel 6.18.9 fijado, Mesa 25.3.6, módulo amdgpu parcheado con 40 CU y `cyan-skillfish-governor-smu`.
-- El fichero `llama.cpp-gfx1013-fork.tar.gz` que te envié en el chat, descargado en tu PC.
+- Este repositorio clonado en la BC-250: `git clone https://github.com/chokob0/bc250-llama-server ~/bc250-llama-server`.
 - Unos 35 GB libres en la BC-250: unos 30 GB para los cuatro modelos y el resto para la compilación.
 - Acceso SSH desde el PC y una tarde. La prueba de resistencia final dura 30 minutos.
 
 **Cómo usar esta guía:**
 
 1. Haz las fases en orden. Cada una termina con una **comprobación**; si no se cumple, para y mira «Problemas frecuentes».
-2. Apunta cada resultado en la «Hoja de resultados» del final. Si algo no cuadra, pégamela junto con el `resumen.txt` del benchmark.
+2. Apunta cada resultado en la «Hoja de resultados» del final. Si algo no cuadra, guárdala junto con el `resumen.txt` del benchmark: es lo que hace falta para buscar la causa.
 3. Los comandos se ejecutan en la BC-250 salvo que se indique lo contrario. Define estas variables al abrir cada sesión:
 
    ```bash
    export M=/models/Qwen3.6-35B-A3B-UD-IQ2_M.gguf   # modelo principal
    export LL=/opt/llama.cpp                          # árbol del fork
+   export REPO=~/bc250-llama-server                  # este repositorio
    ```
 
-**Contenido del paquete:**
+**Contenido del repositorio:**
 
 | Fichero | Para qué |
 | --- | --- |
-| `patches/0001…0005-*.patch` | Los 5 commits del fork, para aplicar con `git am` |
-| `llama.cpp-gfx1013.bundle` | Los mismos commits como bundle git (alternativa) |
-| `bc250/build-fedora.sh` | Instala dependencias y compila |
-| `bc250/bench-sweep.sh` | Benchmark A/B de los ajustes, con reloj y temperatura |
-| `bc250/models.ini` | Presets de los modelos para el modo router |
-| `bc250/llama-server.service` | Unidad systemd |
-| `bc250/README.md`, `bc250/VERIFICACION.md` | Qué cambia el fork y qué está probado |
+| `patches/0001…0005-*.patch` | Los 5 parches del fork sobre llama.cpp b12966, para aplicar con `git am` |
+| `scripts/install.sh` | Instala dependencias, clona llama.cpp en el commit fijado, aplica los parches, compila y monta el servicio |
+| `scripts/bench-sweep.sh` | Benchmark A/B de los ajustes, con reloj y temperatura |
+| `scripts/kq-ab.sh` | A/B intercalado de `kq=2` frente a `kq=4` en modelos K-quant |
+| `config/models.ini` | Presets de los modelos para el modo router, cada valor con su medida |
+| `systemd/llama-server.service` | Unidad systemd |
+| `results/` | Las medidas en que se basa cada ajuste |
 
-Lo que ya está verificado (sin la placa, con Vulkan por software): los parches compilan, se aplican limpios sobre master y los kernels modificados dan los mismos resultados que la CPU. Lo que falta, y para eso es esta guía: corrección y velocidad en la GPU real.
+Lo que ya está verificado en una BC-250 real con 40 CU: los parches compilan y se aplican limpios sobre b12966, y las velocidades de `results/`. Esta guía repite en tu placa las comprobaciones de corrección y velocidad antes de dejar el servicio en marcha.
 
 ## Fase 0: copia de seguridad y línea base con Ollama
 
@@ -137,22 +139,45 @@ systemctl list-units --all | grep -i -E 'governor|oberon'  # no debe haber otro 
 
 En los tres casos, después del paso 1.4: arráncalo a mano con `sudo systemctl start cyan-skillfish-governor-smu`, revisa el journal y, si todo va bien, `sudo systemctl enable cyan-skillfish-governor-smu`. Usa un solo governor a la vez.
 
-**1.3 Gobernador de CPU en `performance`** (con `schedutil` aparecen picos de latencia). Si la placa no expone `cpufreq`, sáltate este paso.
+**1.3 Estados de energía de la CPU y gobernador `schedutil`.** De fábrica la BIOS de la BC-250 no expone estados C ni P a Linux: la CPU no escala la frecuencia y no hay `cpufreq`. El proyecto `bc250-acpi-fix` añade esas tablas ACPI al initramfs. Con ellas y el gobernador `schedutil`, en mi placa la carga bajó 3,5 W con un 0,5 % menos de tok/s, y el reposo bajó claramente.
 
 ```bash
-cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
-echo 'w /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor - - - - performance' \
-  | sudo tee /etc/tmpfiles.d/cpu-governor.conf
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/cpu-governor.conf
+ls /sys/devices/system/cpu/cpu0/cpufreq/ 2>/dev/null || echo "SIN cpufreq: instala bc250-acpi-fix y reinicia"
+cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_driver     # acpi-cpufreq
+cat /sys/devices/system/cpu/cpuidle/current_driver          # acpi_idle
 ```
 
-**1.4 Reloj de la GPU a 1500 MHz para medir.** Ahora lo tienes a 2000 MHz, que en carga sostenida acaba en throttling. Abre la configuración y baja el punto más alto (frecuencia máxima o último `safe-point`) a 1500 MHz con 900 mV. Los nombres de las claves dependen de la versión del governor; usa los que ya tiene tu fichero.
+Con `acpi-cpufreq`, el gobernador `powersave` deja la CPU fija en el mínimo (no es como en `intel_pstate`), así que usa `schedutil`:
+
+```bash
+sudo tee /etc/systemd/system/cpu-schedutil.service >/dev/null <<'EOF'
+[Unit]
+Description=CPU governor schedutil
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo schedutil > "$g"; done'
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl enable --now cpu-schedutil
+cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor   # schedutil
+```
+
+Si no quieres tocar la ACPI, sáltate este paso: la placa funciona igual, solo gasta más en reposo.
+
+**1.4 Reloj de la GPU a 1500 MHz para medir.** Si la tienes a 2000 MHz, en carga sostenida acaba en throttling. Abre la configuración y deja el punto más alto (frecuencia máxima o último `safe-point`) en 1500 MHz con 900 mV. Los nombres de las claves dependen de la versión del governor; usa los que ya tiene tu fichero.
 
 ```bash
 sudoedit /etc/cyan-skillfish-governor-smu/config.toml
 sudo systemctl restart cyan-skillfish-governor-smu
 sudo journalctl -u cyan-skillfish-governor-smu -n 20 --no-pager
 ```
+
+Dos ajustes que en mi placa funcionaron, para cuando todo lo demás esté validado (cada placa es distinta: pruébalos con la fase 9):
+
+- **Undervolt:** 1500 MHz a 825 mV en lugar de 900. Perdió un 0,5 % de tok/s y bajó unos 3 °C y 10 W en carga. El governor exige que el voltaje no baje al subir la frecuencia: si un punto intermedio queda por encima del de 1500 MHz, rechaza el fichero y se reinicia en bucle.
+- **Mínimo en reposo a 350 MHz** (`[frequency-range] min = 350`, con un `safe-point` de 350 MHz a 700 mV): el chip bajó de 41,4 a 31,7 W en reposo, sin cambiar la velocidad en carga.
 
 En la fase 5 probarás 1700 MHz; 2000 MHz solo si las temperaturas lo permiten.
 
@@ -177,34 +202,27 @@ Si `pp_dpm_sclk` no refleja lo que pone el governor SMU, fíate del log del gove
 
 **Comprobación:** Ollama parado, más de 14 GiB disponibles, 40 CU activos, Vulkan ve la BC-250 con RADV, y el monitor muestra la GPU sin superar 1500 MHz cuando la pongas en carga.
 
-## Fase 2: copiar y compilar el fork
+## Fase 2: compilar el fork
 
-Aquí se clona llama.cpp en el commit exacto sobre el que se hicieron los parches, se aplican los 5 commits del fork y se compila con Vulkan.
+`scripts/install.sh --build` clona llama.cpp en el commit exacto sobre el que se hicieron los parches (b12966, `9a811bab3`), aplica los 5 parches con `git am` y compila con Vulkan. Con `--build` no toca el servicio, que se monta en la fase 7.
 
-**2.1 Copia el paquete** (en tu PC):
-
-```bash
-scp llama.cpp-gfx1013-fork.tar.gz <usuario>@192.168.0.104:~
-```
-
-Y en la BC-250:
+**2.1 Dependencias.** El script las instala, pero hazlo antes a mano: en una placa que ya compiló stable-diffusion.cpp puede faltar `ninja` y la configuración falla con «unable to find a build program corresponding to Ninja»:
 
 ```bash
-mkdir -p ~/llama.cpp-gfx1013 && tar xzf ~/llama.cpp-gfx1013-fork.tar.gz -C ~/llama.cpp-gfx1013
-ls ~/llama.cpp-gfx1013          # APLICAR.md  bc250  llama.cpp-gfx1013.bundle  patches
+sudo dnf install -y git cmake ninja-build gcc gcc-c++ glslc vulkan-headers vulkan-loader-devel spirv-headers-devel libcurl-devel jq
 ```
 
-**2.2 Clona llama.cpp y aplica los parches:**
+**2.2 Compila:**
 
 ```bash
-sudo mkdir -p $LL && sudo chown "$USER": $LL
-git clone https://github.com/ggml-org/llama.cpp $LL && cd $LL
-git checkout -b gfx1013 9a811bab3
-git -c user.name="Juan" -c user.email="juan@llm-box.local" am ~/llama.cpp-gfx1013/patches/*.patch
-git log --oneline -6
+cd $REPO && git pull
+sudo ./scripts/install.sh --build
+sudo cmake --build $LL/build -j6 --target llama-perplexity
+sudo chown -R "$USER": $LL
+cd $LL && git log --oneline -6
 ```
 
-`git am` necesita un nombre y correo para registrar los commits; los `-c` evitan tener que configurarlo. Deben salir, de más nuevo a más antiguo:
+La segunda compilación añade la herramienta de perplejidad de la fase 4, y el `chown` te deja escribir en `$LL` en las fases 4 y 5 (el script clona como root). Tarda un buen rato porque compila cientos de shaders. El `git log` debe mostrar, de más nuevo a más antiguo:
 
 1. `vulkan: drop FA K/V staging before halving block_rows when it does not fit`
 2. `vulkan: runtime knobs to A/B mat-vec rows and FA K/V staging`
@@ -213,23 +231,7 @@ git log --oneline -6
 5. `vulkan: use 4 rows per workgroup for K-quant mat-vec on RDNA1`
 6. `9a811bab3 hexagon: conv2d_dw 5x5 performance improvement (#32979)` (b12966)
 
-**2.3 Compila:**
-
-Instala antes las dependencias a mano. El script solo las instala si falta `glslc` o el cargador de Vulkan, así que en una placa que ya compiló stable-diffusion.cpp se salta `ninja` y la configuración falla con «unable to find a build program corresponding to Ninja»:
-
-```bash
-sudo dnf install -y git cmake ninja-build gcc gcc-c++ glslc vulkan-headers vulkan-loader-devel spirv-headers-devel libcurl-devel
-```
-
-Si ya te falló una vez, borra la carpeta `build` antes de repetir (`rm -rf $LL/build`): CMake guarda la configuración fallida y no la rehace solo.
-
-```bash
-cd $LL
-./bc250/build-fedora.sh
-cmake --build build -j6 --target test-backend-ops llama-completion llama-perplexity
-```
-
-El script instala las dependencias con `dnf` y compila `llama-server`, `llama-bench` y `llama-cli`; la segunda línea añade las herramientas de prueba de la fase 4. Tarda un buen rato porque compila cientos de shaders. Un aviso de CMake sobre `LLAMA_CURL` obsoleto es inofensivo.
+Si falla, corrige la causa y vuelve a lanzar el script: borra y recrea `$LL/build` en cada ejecución, así que no arrastra una configuración fallida.
 
 **2.4 Comprueba que el binario ve la placa y que el fork está activo:**
 
@@ -251,7 +253,7 @@ En la salida tiene que aparecer `ggml_vulkan: mat-vec rows per workgroup: stdq=1
 
 ## Fase 3: preparar los modelos
 
-Los modelos van a `/models` con los nombres que espera `bc250/models.ini`. El principal ya lo tienes; los otros tres son opcionales y puedes añadirlos más tarde.
+Los modelos van a `/models` con los nombres que espera `config/models.ini`. El principal ya lo tienes; los otros tres son opcionales y puedes añadirlos más tarde.
 
 **3.1 Carpeta y modelo principal.** Copia el GGUF que localizaste en la fase 0 (si es un blob de Ollama, necesita `sudo`):
 
@@ -300,7 +302,7 @@ hf download unsloth/granite-4.0-h-tiny-GGUF --include "*Q4_K_M*" --local-dir /mo
 ln -sf "$(ls /models/src/granite/*Q4_K_M*.gguf | head -1)" /models/granite-4.0-h-tiny-Q4_K_M.gguf
 ```
 
-Si prefieres otros ficheros o rutas, cambia las líneas `model =` de `bc250/models.ini` en lugar de los enlaces.
+Si prefieres otros ficheros o rutas, cambia las líneas `model =` de `/etc/llama/models.ini` (fase 7) en lugar de los enlaces.
 
 **3.3 Permisos y comprobación.** El servicio correrá con un usuario propio, así que todo debe ser legible por cualquiera:
 
@@ -351,7 +353,7 @@ GGML_VK_RM_KQ=2 GGML_VK_FA_SHMEM_STAGING=0 $PPL 2>&1 | grep 'Final estimate'
 
 Cada línea da `PPL = valor +/- margen`. Los dos valores deben coincidir dentro del margen. Como referencia, akandr midió 5,18 ± 0,13 con este mismo modelo, con otros parámetros, así que tu cifra no tiene por qué ser igual a esa.
 
-**Comprobación:** 0 fallos en 4.1, textos coherentes en 4.2 y perplejidades iguales dentro del margen en 4.3. Si algo falla, no sigas: ve a «Problemas frecuentes» y envíame los logs.
+**Comprobación:** 0 fallos en 4.1, textos coherentes en 4.2 y perplejidades iguales dentro del margen en 4.3. Si algo falla, no sigas: ve a «Problemas frecuentes» y guarda los logs.
 
 ## Fase 5: benchmark y elección de ajustes
 
@@ -360,7 +362,7 @@ Esta fase mide el fork en tu placa y decide qué ajustes quedan fijos. El script
 **5.1 Barrido de generación** (reloj a 1500 MHz, unos 10 minutos):
 
 ```bash
-cd $LL && ./bc250/bench-sweep.sh $M decode
+cd ~ && $REPO/scripts/bench-sweep.sh $M decode
 ```
 
 Cada línea del resumen tiene este aspecto: `etiqueta  tg128  d=0  86.90 ± 0.30 tok/s  reloj 1500Mhz→1500Mhz  temp 61C→74C`.
@@ -375,14 +377,14 @@ Cada línea del resumen tiene este aspecto: `etiqueta  tg128  d=0  86.90 ± 0.30
 
 Cómo decidir:
 
-1. Descarta cualquier línea cuyo reloj acabe por debajo de 1500 MHz y repítela con más pausa: `COOL=120 ./bc250/bench-sweep.sh $M decode`.
+1. Descarta cualquier línea cuyo reloj acabe por debajo de 1500 MHz y repítela con más pausa: `COOL=120 $REPO/scripts/bench-sweep.sh $M decode`.
 2. Quédate con la combinación más rápida en `d=0`. Si su ventaja sobre la de por defecto es menor que el margen `±`, deja la de por defecto.
-3. Apunta los valores ganadores de `GGML_VK_RM_KQ` y `GGML_VK_RM_IQ`. **Medido en tu placa el 14/11/2026: ganan los valores por defecto del fork (`kq=4`, `iq=4`, 86,1 tok/s), así que no hay que fijar ninguna variable.** En prefill gana `ubatch-size = 2048`: 946 tok/s frente a 650 con 512.
+3. Apunta los valores ganadores de `GGML_VK_RM_KQ` y `GGML_VK_RM_IQ`. **Medido en mi placa el 14/11/2026 (base b12370): ganaban los valores por defecto del fork (`kq=4`, `iq=4`, 86,1 tok/s). Con la base b12966 (3/12/2026), `kq=2` da 88,70 frente a 88,12 con `kq=4` en este modelo: un 0,7 %, que no justifica fijar ninguna variable.** En prefill gana `ubatch-size = 2048`: 946 tok/s frente a 650 con 512.
 
 **5.2 Barrido de prefill** (unos 20–30 minutos):
 
 ```bash
-./bc250/bench-sweep.sh $M prefill
+$REPO/scripts/bench-sweep.sh $M prefill
 ```
 
 Compara `pp-staging0-dN` con `pp-staging1-dN` en cada profundidad. Lo esperado, según las medidas publicadas en esta placa, es poca diferencia sin contexto, alrededor de un 35 % más rápido a 4K y más del doble a 16K. Del bloque `pp-ubatch`, apunta el `-ub` más rápido de 256, 512 y 1024.
@@ -392,7 +394,7 @@ Compara `pp-staging0-dN` con `pp-staging1-dN` en cada profundidad. Lo esperado, 
 ```bash
 sudo systemctl restart cyan-skillfish-governor-smu
 # kq=4 / iq=4 son los valores por defecto del fork: no hace falta ninguna variable
-./bc250/bench-sweep.sh $M decode
+$REPO/scripts/bench-sweep.sh $M decode
 ```
 
 Mantén 1700 MHz si gana velocidad, el reloj no cae y la temperatura se queda por debajo de 85 °C (a partir de ahí empieza el throttling). Si ves artefactos o cuelgues, sube 10–25 mV o vuelve a 1500 MHz. Prueba 1800 o 2000 MHz con la misma regla solo si tienes buena ventilación.
@@ -400,13 +402,19 @@ Mantén 1700 MHz si gana velocidad, el reloj no cae y la temperatura se queda po
 **5.4 (Opcional) Otros modelos:**
 
 ```bash
-./bc250/bench-sweep.sh /models/gpt-oss-20b-mxfp4.gguf decode
-./bc250/bench-sweep.sh /models/Qwen3.5-9B-Q4_K_M.gguf decode
+$REPO/scripts/bench-sweep.sh /models/gpt-oss-20b-mxfp4.gguf decode
+$REPO/scripts/bench-sweep.sh /models/Qwen3.5-9B-Q4_K_M.gguf decode
 ```
 
-El 9B es denso y Q4\_K\_M, así que es donde más debe notarse el cambio de `smin` y de `rm_kq`.
+El 9B es denso y Q4\_K\_M, así que es donde más debe notarse el cambio de `smin` y de `rm_kq`. Para decidir si el parche `0001` (`kq=4`) sigue ganando en K-quants, usa el A/B intercalado, que alterna `kq=2` y `kq=4` para que el calor no favorezca a ninguno:
 
-**Comprobación:** con los ajustes elegidos, `tg128` a `d=0` en el MoE da **80 tok/s o más** con el reloj estable. Guarda la carpeta `bench-<fecha>` completa: es lo que necesito si quieres que lo revise.
+```bash
+sudo $REPO/scripts/kq-ab.sh /models/Qwen3.5-9B-Q4_K_M.gguf /models/granite-4.0-h-tiny-Q4_K_M.gguf
+```
+
+Al medir solo generación, haz antes una pasada de prefill o usa varias repeticiones: con el governor en reposo a 350 MHz, la primera medida pilla la GPU subiendo de reloj y el margen `±` crece hasta 2–6 tok/s.
+
+**Comprobación:** con los ajustes elegidos, `tg128` a `d=0` en el MoE da **80 tok/s o más** con el reloj estable. Guarda la carpeta `bench-<fecha>` completa.
 
 ## Fase 6: llama-server con un modelo
 
@@ -493,54 +501,37 @@ Vigila el monitor: no debe usarse swap. Como referencia, con 16K de contexto la 
 
 ## Fase 7: modo router y servicio systemd
 
-El servicio definitivo usa el modo router de llama-server: un único proceso en el puerto 8080 que carga el modelo que pida cada petición, con un modelo en memoria a la vez y descarga tras 10 minutos sin uso. Sustituye a Ollama también en la gestión de modelos.
+El servicio definitivo usa el modo router de llama-server: un único proceso en el puerto 8080 que carga el modelo que pida cada petición, con un modelo en memoria a la vez. El modelo principal (`qwen36-moe`) se carga al arrancar y se queda residente, sin descarga por inactividad: la primera respuesta tras una noche sin uso tarda alrededor de 1 s en lugar de los ~20 s de una carga en frío. Sustituye a Ollama también en la gestión de modelos.
 
-**7.1 Usuario, configuración y clave:**
+**7.1 Usuario, configuración, clave y unidad.** El mismo script, ahora sin `--build`, vuelve a compilar desde cero (otra vez el rato de los shaders, y `llama-perplexity` desaparece; recompílalo si lo necesitas) y monta el servicio: crea el usuario `llama`, copia `config/models.ini` a `/etc/llama/` (sin pisarlo si ya existe), genera la clave en `/etc/llama/env`, instala la unidad y abre el puerto 8080 en firewalld:
 
 ```bash
-sudo useradd -r -d $LL -s /sbin/nologin llama
-sudo install -d -m755 /etc/llama
-sudo install -m644 $LL/bc250/models.ini /etc/llama/models.ini
+cd $REPO && sudo ./scripts/install.sh
 sudoedit /etc/llama/models.ini
+sudo cat /etc/llama/env      # guarda la clave en Vaultwarden: la necesitarán LiteLLM, Open WebUI y n8n
 ```
 
-En `models.ini`, comprueba que la sección `[*]` lleva `batch-size = 2048` y `ubatch-size = 2048` (la versión actual del fork ya los trae; si no, añádelos). Revisa también las rutas `model =` y borra las secciones de los modelos que no hayas descargado.
+En `models.ini`, revisa las rutas `model =` y borra las secciones de los modelos que no hayas descargado. La unidad ya trae la caché de shaders de Mesa en `/var/cache/llama` (`CacheDirectory=llama`): el usuario `llama` no tiene un home escribible y, sin ella, cada arranque y cada cambio de modelo recompila todos los pipelines de Vulkan.
 
-```bash
-KEY=$(openssl rand -hex 24)
-echo "LLAMA_API_KEY=$KEY" | sudo tee /etc/llama/env >/dev/null && sudo chmod 600 /etc/llama/env
-echo "$KEY"      # guárdala en Vaultwarden: la necesitarán LiteLLM, Open WebUI y n8n
-```
-
-**7.2 Instala el servicio con tus ajustes:**
-
-```bash
-sudo install -m644 $LL/bc250/llama-server.service /etc/systemd/system/
-sudo systemctl edit llama-server
-```
-
-Con tus medidas (`kq=4`, `iq=4`) no hay que añadir nada aquí, porque son los valores del fork: cierra el editor sin cambios. Este paso solo hace falta si en otra placa ganara otro valor. En ese caso, los procesos de cada modelo heredan estas variables:
+**7.2 Ajustes de Vulkan y arranque.** Con los valores del fork no hay que añadir nada. Solo si en la fase 5 ganaran otros valores, añádelos con `sudo systemctl edit llama-server`; los procesos de cada modelo heredan estas variables:
 
 ```ini
-# Solo si el barrido diera otros ganadores (en tu BC-250 no hace falta):
+# Solo si el barrido diera otros ganadores:
 [Service]
-Environment=GGML_VK_RM_KQ=4
+Environment=GGML_VK_RM_KQ=2
 Environment=GGML_VK_RM_IQ=4
 ```
 
 ```bash
-sudo systemctl daemon-reload
 sudo systemctl enable --now llama-server
-# Fedora solo tiene abierto el puerto de Ollama (11434): abre el 8080 y cierra el viejo
-sudo firewall-cmd --permanent --add-port=8080/tcp
-sudo firewall-cmd --permanent --remove-port=11434/tcp
-sudo firewall-cmd --reload && sudo firewall-cmd --list-ports
+sudo firewall-cmd --permanent --remove-port=11434/tcp && sudo firewall-cmd --reload   # cierra el puerto de Ollama
 journalctl -u llama-server -f        # déjalo abierto en otra terminal
 ```
 
 **7.3 Pruebas del router:**
 
 ```bash
+KEY=$(sudo sed -n 's/^LLAMA_API_KEY=//p' /etc/llama/env)
 export API=http://localhost:8080 AUTH="Authorization: Bearer $KEY"
 curl -s $API/health                                            # {"status":"ok"}, sin clave
 curl -s -o /dev/null -w '%{http_code}\n' $API/v1/models         # 401: sin clave se rechaza
@@ -559,11 +550,11 @@ ask qwen36-moe      # vuelta al MoE
 
 Si `/usr/bin/time` no existe, instálalo con `sudo dnf install -y time`. En el journal debe aparecer, para cada modelo cargado, la línea `mat-vec rows per workgroup` con tus valores.
 
-**7.4 Descarga por inactividad.** Deja el servidor 11 minutos sin peticiones y comprueba:
+**7.4 Modelo residente.** Deja el servidor 11 minutos sin peticiones y comprueba que el modelo principal sigue cargado:
 
 ```bash
-curl -s -H "$AUTH" "$API/props?model=qwen36-moe" | jq .is_sleeping   # true
-free -h                                                              # la memoria vuelve a estar disponible
+curl -s -H "$AUTH" "$API/props?model=qwen36-moe" | jq .is_sleeping   # false
+ask qwen36-moe                                                       # responde sin tiempo de carga
 ```
 
 **7.5 Arranque tras reinicio:**
@@ -575,7 +566,7 @@ systemctl is-active cyan-skillfish-governor-smu llama-server        # active / a
 curl -s localhost:8080/health
 ```
 
-**Comprobación:** el servicio arranca solo tras un reinicio, rechaza peticiones sin clave, lista los presets, cambia de modelo sin agotar la memoria, mantiene 80 tok/s o más en el MoE una vez cargado y se duerme tras 10 minutos de inactividad. Apunta también cuánto tarda la carga en frío del MoE: la necesitas para el timeout de LiteLLM en la fase 8.
+**Comprobación:** el servicio arranca solo tras un reinicio, rechaza peticiones sin clave, lista los presets, cambia de modelo sin agotar la memoria, mantiene 80 tok/s o más en el MoE y el modelo principal sigue cargado tras 10 minutos sin uso. Apunta también cuánto tarda la carga en frío del MoE (tras un reinicio, o al volver de otro modelo): la necesitas para el timeout de LiteLLM en la fase 8.
 
 ## Fase 8: integración con LiteLLM, Open WebUI y n8n
 
@@ -722,35 +713,36 @@ sudo rm -rf $LL            # y /models si no lo quieres conservar
 
 ## Problemas frecuentes
 
-Ordenados por fase. Si un síntoma no está aquí, guarda el log y la salida del monitor y pásamelos.
+Ordenados por fase. Si un síntoma no está aquí, guarda el log y la salida del monitor antes de tocar nada.
 
 | Fase | Síntoma | Causa probable | Qué hacer |
 | --- | --- | --- | --- |
-| 2 | `git am` falla con «Please tell me who you are» | Falta identidad de git | Usa el comando con `-c user.name=… -c user.email=…` |
-| 2 | `git am` falla con conflictos | No estás en `9a811bab3` | `git am --abort`, `git checkout -B gfx1013 9a811bab3` y repite |
+| 2 | `git am` falla con conflictos | Cambiaste `LLAMA_COMMIT` o hay cambios sin guardar en `$LL` | Usa el `LLAMA_COMMIT` del script (b12966); `cd $LL && git am --abort && git status` y vuelve a lanzar `install.sh` |
 | 2 | Falta `glslc` o `vulkan/vulkan.h` al compilar | Dependencias | `sudo dnf install -y glslc vulkan-headers vulkan-loader-devel spirv-headers-devel` |
 | 2 | `--list-devices` no muestra la BC-250 o muestra `llvmpipe` | El usuario no puede abrir la GPU o Mesa no la ve | `ls -l /dev/dri/`, añádete a los grupos `video` y `render`, revisa `vulkaninfo --summary` |
-| 2 | No aparece `mat-vec rows per workgroup` | llama.cpp no identifica la GPU como RDNA1 y los ajustes del fork no actúan | Envíame la salida de `vulkaninfo` (secciones de extensiones y `shaderCoreProperties`) |
+| 2 | No aparece `mat-vec rows per workgroup` | llama.cpp no identifica la GPU como RDNA1 y los ajustes del fork no actúan | Guarda la salida de `vulkaninfo` (secciones de extensiones y `shaderCoreProperties`) y revisa cómo detecta la arquitectura `ggml-vulkan.cpp` |
 | 3 | El modelo no carga, error de formato | Enlace roto o descarga incompleta | `ls -lL`, comprueba que empieza por `GGUF` y vuelve a descargar |
-| 4 | `FAIL` en `test-backend-ops` | Error de cálculo en la GPU real | Repite con `GGML_VK_RM_KQ=2 GGML_VK_RM_IQ=4 GGML_VK_FA_SHMEM_STAGING=0` para aislar qué ajuste falla, y envíame el log |
-| 4–6 | Aborta con `GGML_ASSERT` en flash attention | Caso de staging no cubierto | Fija `GGML_VK_FA_SHMEM_STAGING=0` y envíame el log |
+| 4 | `FAIL` en `test-backend-ops` | Error de cálculo en la GPU real | Repite con `GGML_VK_RM_KQ=2 GGML_VK_RM_IQ=4 GGML_VK_FA_SHMEM_STAGING=0` para aislar qué ajuste falla, y guarda el log |
+| 4–6 | Aborta con `GGML_ASSERT` en flash attention | Caso de staging no cubierto | Fija `GGML_VK_FA_SHMEM_STAGING=0` y guarda el log |
 | 4–6 | Texto sin sentido o repetitivo | Ajuste del fork incorrecto en esta placa | Igual que el `FAIL`: desactiva ajustes uno a uno |
+| 5 | `llama-bench` falla con `invalid parameter for argument: -mmp` | Opción renombrada en llama.cpp reciente | Usa `-lm none` (y `-fa on`) |
+| 5 | Margen `±` de varios tok/s en pruebas de solo generación | El governor arranca en reposo (350 MHz) y la primera repetición lo pilla subiendo | Prefill antes de medir (`-p 2048`) y 5 repeticiones |
 | 5–6 | Generación por debajo de 80 tok/s | Throttling (reloj a 1000 MHz) | Mira el monitor; más pausa entre pruebas, menos reloj o mejor ventilación |
 | 5–6 | Igual, con reloj estable | 24 CU activos | Fase 1.2: `bc250_cc_write_mode` debe valer 3; el prefill pp512 ronda 457 con 40 CU y cae claramente con 24 |
 | 5–6 | Igual, con swap en uso | Falta memoria: Ollama u otro proceso ocupa RAM | `free -h`, reinicia tras parar Ollama, baja `-c` o `--cache-ram` |
 | 6 | La respuesta tarda pero los tok/s son buenos | El thinking está activo o el prompt es largo | Comprueba `--reasoning off` y mira `prompt_n` y `prompt_ms` |
 | 6–8 | Cada turno reprocesa todo el historial | Los checkpoints no alcanzan o el cliente cambia el prompt de sistema en cada turno | Baja `--checkpoint-min-step` a 512; en Open WebUI quita variables que cambian en cada mensaje (fecha, hora) del prompt de sistema |
 | 6–7 | Cuelgue o reinicio de la placa con contexto muy largo | Memoria unificada agotada | Mantén `-c 32768` y `--cache-ram 1024`; sube el contexto por pasos vigilando el swap |
+| 7 | `Failed to create …/.cache for shader cache (Permission denied)` en el journal | El usuario `llama` no tiene home escribible | La unidad del repositorio ya trae `CacheDirectory=llama` y `XDG_CACHE_HOME=/var/cache/llama`; si usas una unidad propia, añádelos |
 | 7 | El servicio no arranca: permiso denegado al abrir el modelo | Permisos o SELinux | `chmod -R a+rX /models`; `sudo ausearch -m avc -ts recent` |
 | 7 | «model limit reached, try again later» | Petición mientras otro modelo carga | Reintenta; es normal en el cambio de modelo |
-| 7 | La placa no se duerme | Algún cliente hace peticiones periódicas (Open WebUI, comprobaciones de salud) | Mira el journal; `/health` y la lista de modelos no despiertan el modelo, una petición de chat sí |
-| 8 | LiteLLM salta a DeepSeek en el primer mensaje | La carga en frío supera el timeout | Sube `timeout` y `stream_timeout`, o sube `--sleep-idle-seconds` |
+| 8 | LiteLLM salta a DeepSeek en el primer mensaje | La carga en frío supera el timeout | Sube `timeout` y `stream_timeout` por encima de la carga en frío |
 | 8 | Open WebUI no envía los mensajes | Conexión de tipo Ollama en lugar de OpenAI | Rehaz la conexión como OpenAI, o apúntala a LiteLLM |
 | 9 | La velocidad cae a lo largo de la prueba | Calor | Baja reloj o voltaje, ventila; la placa se reinicia sola por encima de unos 90 °C |
 
 ## Hoja de resultados
 
-Rellena la columna Resultado con lo que mida tu placa y marca el estado. Si me la pegas junto con la carpeta `bench-<fecha>`, te digo qué ajustar.
+Rellena la columna Resultado con lo que mida tu placa y marca el estado. Compárala con `results/`: si tu placa queda muy por debajo, empieza por el reloj, la temperatura y los CU activos.
 
 | Paso | Prueba | Criterio | Resultado | Estado |
 | --- | --- | --- | --- | --- |
@@ -775,6 +767,6 @@ Rellena la columna Resultado con lo que mida tu placa y marca el estado. Si me l
 | 6.5 | Tool-calling | `get_weather` con Valencia |  | Pendiente |
 | 6.6 | Prompt de 16K: prefill y generación | Sin swap |  | Pendiente |
 | 7.3 | Router: clave, presets, cambio de modelo, carga en frío (s) | Todo responde; anotar segundos |  | Pendiente |
-| 7.4–7.5 | Descarga por inactividad y arranque tras reinicio | `is_sleeping` true; servicio activo |  | Pendiente |
+| 7.4–7.5 | Modelo residente y arranque tras reinicio | `is_sleeping` false; servicio activo |  | Pendiente |
 | 8 | LiteLLM, fallback, Open WebUI, n8n | Los cuatro funcionan |  | Pendiente |
 | 9 | Resistencia 30 min | Caída < 5 %, < 85 °C, 0 swap, 0 errores |  | Pendiente |
